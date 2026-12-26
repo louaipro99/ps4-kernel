@@ -1,0 +1,57 @@
+name: Build PS4 kernel (PSI)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h .
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev \
+            clang llvm lld cpio kmod dwarves zstd
+
+      - name: Get kernel source
+        run: git clone --depth=1 -b ps4/7.3.4 https://gitlab.com/rmuxnet/linux.git linux
+
+      - name: Configure
+        working-directory: linux
+        run: |
+          zcat ../config.gz > .config
+          scripts/config -e PSI -d PSI_DEFAULT_DISABLED
+          scripts/config -d LTO_CLANG_FULL -e LTO_CLANG_THIN
+          scripts/config -d DEBUG_INFO_BTF
+          scripts/config --set-str LOCALVERSION "-Strawberry-psi"
+          make LLVM=1 olddefconfig
+          grep -q '^CONFIG_PSI=y' .config
+          grep -E 'CONFIG_PSI|CONFIG_LTO_CLANG|CONFIG_EXTRA_FIRMWARE' .config
+
+      - name: Build
+        working-directory: linux
+        run: make LLVM=1 -j$(nproc) bzImage modules
+
+      - name: Package
+        working-directory: linux
+        run: |
+          make LLVM=1 INSTALL_MOD_PATH="$PWD/out/usr" modules_install
+          cp arch/x86/boot/bzImage ../bzImage
+          cp .config ../kernel.config
+          tar -C out -czf ../modules.tar.gz usr
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ps4-kernel-psi
+          path: |
+            bzImage
+            modules.tar.gz
+            kernel.config
