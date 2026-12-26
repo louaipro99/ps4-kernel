@@ -19,7 +19,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev \
-            clang llvm lld cpio kmod dwarves zstd
+            clang llvm lld cpio kmod dwarves zstd linux-firmware
 
       - name: Get kernel source
         run: git clone --depth=1 -b ps4/7.3.4 https://gitlab.com/rmuxnet/linux.git linux
@@ -30,7 +30,19 @@ jobs:
           zcat ../config.gz > .config
           scripts/config -e PSI -d PSI_DEFAULT_DISABLED
           scripts/config -d LTO_CLANG_FULL -e LTO_CLANG_THIN
-          scripts/config -d DEBUG_INFO_BTF
+          scripts/config -d DEBUG_INFO_BTF -d DEBUG_INFO_DWARF4 -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -e DEBUG_INFO_NONE
+          # collect the built-in firmware: repo folder, then source tree, then Ubuntu
+          FW="$PWD/../fw"; missing=""
+          for f in $(sed -n 's/^CONFIG_EXTRA_FIRMWARE="\(.*\)"/\1/p' .config); do
+            mkdir -p "$FW/$(dirname "$f")"
+            src=$(find ../firmware . -path "*/$f" -type f 2>/dev/null | head -n 1)
+            if [ -n "$src" ]; then cp "$src" "$FW/$f"
+            elif [ -e "/lib/firmware/$f" ]; then cp -L "/lib/firmware/$f" "$FW/$f"
+            elif [ -e "/lib/firmware/$f.zst" ]; then zstd -qdf "/lib/firmware/$f.zst" -o "$FW/$f"
+            else missing="$missing $f"; fi
+          done
+          if [ -n "$missing" ]; then echo "::error::Missing firmware:$missing"; exit 1; fi
+          scripts/config --set-str EXTRA_FIRMWARE_DIR "$FW"
           scripts/config --set-str LOCALVERSION "-Strawberry-psi"
           make LLVM=1 olddefconfig
           grep -q '^CONFIG_PSI=y' .config
